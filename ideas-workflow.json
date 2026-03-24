@@ -1,0 +1,237 @@
+{
+  "name": "🎙️ Voice Ideas — Transcription & Storage",
+  "nodes": [
+    {
+      "id": "webhook-trigger",
+      "name": "Webhook — Receive Voice Message",
+      "type": "n8n-nodes-base.webhook",
+      "position": [
+        240,
+        300
+      ],
+      "parameters": {
+        "path": "voice-idea",
+        "httpMethod": "POST",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "webhookId": "voice-idea-webhook"
+    },
+    {
+      "id": "code-extract-audio",
+      "name": "Extract Audio from Form",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        460,
+        300
+      ],
+      "parameters": {
+        "jsCode": "// Audio comes directly as multipart form upload from the recorder page\nconst item = $input.first();\n\n// The audio file will be in binary data\nconst hasBinary = item.binary && Object.keys(item.binary).length > 0;\nconst audioKey = hasBinary ? Object.keys(item.binary)[0] : null;\n\nif (!audioKey) {\n  throw new Error('No audio file in request');\n}\n\nreturn [{\n  json: {\n    audioKey,\n    timestamp: new Date().toISOString(),\n    source: 'web-recorder'\n  },\n  binary: item.binary\n}];"
+      }
+    },
+    {
+      "id": "http-whisper",
+      "name": "Transcribe — Whisper",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1560,
+        300
+      ],
+      "parameters": {
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENAI_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "={{ $json.audioKey }}"
+            },
+            {
+              "name": "model",
+              "value": "whisper-1"
+            },
+            {
+              "name": "language",
+              "value": "fr"
+            },
+            {
+              "name": "response_format",
+              "value": "json"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "http-gpt-structure",
+      "name": "Structure Idea — GPT-4o",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [
+        1780,
+        300
+      ],
+      "parameters": {
+        "url": "https://api.openai.com/v1/chat/completions",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.OPENAI_API_KEY }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"gpt-4o\",\n  \"temperature\": 0.3,\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"Tu es un assistant expert en structuration d'idées business. Tu reçois une transcription brute d'un message vocal et tu la transformes en une idée bien structurée.\\n\\nRéponds UNIQUEMENT en JSON valide avec cette structure exacte :\\n{\\n  \\\"titre\\\": \\\"Titre court et percutant (max 8 mots)\\\",\\n  \\\"slug\\\": \\\"titre-en-kebab-case-sans-accents\\\",\\n  \\\"resume\\\": \\\"1-2 phrases qui capturent l'essentiel de l'idée\\\",\\n  \\\"probleme\\\": \\\"Quel problème cette idée résout-elle ?\\\",\\n  \\\"solution\\\": \\\"Comment l'idée résout ce problème ?\\\",\\n  \\\"prochaines_etapes\\\": [\\\"Étape 1\\\", \\\"Étape 2\\\", \\\"Étape 3\\\"],\\n  \\\"tags\\\": [\\\"tag1\\\", \\\"tag2\\\", \\\"tag3\\\"],\\n  \\\"categorie\\\": \\\"business|tech|marketing|produit|autre\\\",\\n  \\\"priorite\\\": \\\"haute|moyenne|basse\\\"\\n}\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"={{ $('Transcribe — OpenAI Whisper').first().json.text }}\"\n    }\n  ]\n}",
+        "options": {}
+      }
+    },
+    {
+      "id": "code-parse-and-save",
+      "name": "Parse & Save Markdown",
+      "type": "n8n-nodes-base.code",
+      "position": [
+        2000,
+        300
+      ],
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\n\nconst rawTranscription = $('Transcribe — OpenAI Whisper').first().json.text;\nconst gptResponse = $input.first().json;\n\n// Parse GPT JSON response\nlet idea;\ntry {\n  const content = gptResponse.choices[0].message.content;\n  // Strip markdown code block if present\n  const jsonStr = content.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n  idea = JSON.parse(jsonStr);\n} catch(e) {\n  throw new Error('Failed to parse GPT response: ' + e.message);\n}\n\n// Build filename\nconst now = new Date();\nconst dateStr = now.toISOString().split('T')[0];\nconst filename = `${dateStr}-${idea.slug}.md`;\nconst ideasDir = '/home/node/.openclaw/workspace/ideas';\nconst filepath = path.join(ideasDir, filename);\n\n// Build Markdown content\nconst markdown = `# ${idea.titre}\n\n> ${idea.resume}\n\n**Date :** ${now.toLocaleString('fr-FR', { timeZone: 'Europe/Paris' })}  \n**Catégorie :** ${idea.categorie}  \n**Priorité :** ${idea.priorite}  \n**Tags :** ${idea.tags.map(t => '`' + t + '`').join(' ')}\n\n---\n\n## 🔍 Le Problème\n${idea.probleme}\n\n## 💡 La Solution\n${idea.solution}\n\n## 🚀 Prochaines Étapes\n${idea.prochaines_etapes.map((e, i) => `${i+1}. ${e}`).join('\\n')}\n\n---\n\n## 🎙️ Transcription Brute\n> ${rawTranscription}\n`;\n\n// Save file\nif (!fs.existsSync(ideasDir)) fs.mkdirSync(ideasDir, { recursive: true });\nfs.writeFileSync(filepath, markdown, 'utf8');\n\nreturn [{ json: {\n  success: true,\n  filename,\n  filepath,\n  titre: idea.titre,\n  categorie: idea.categorie,\n  priorite: idea.priorite,\n  tags: idea.tags\n} }];"
+      }
+    },
+    {
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [
+        2440,
+        300
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true, \"message\": \"Idea saved\", \"file\": \"{{ $('Parse & Save Markdown').first().json.filename }}\" }"
+      }
+    }
+  ],
+  "connections": {
+    "Webhook — Receive Voice Message": {
+      "main": [
+        [
+          {
+            "node": "Extract Audio from Form",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Audio URL": {
+      "main": [
+        [
+          {
+            "node": "Source?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe — OpenAI Whisper": {
+      "main": [
+        [
+          {
+            "node": "Structure Idea — GPT-4o",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Structure Idea — GPT-4o": {
+      "main": [
+        [
+          {
+            "node": "Parse & Save Markdown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse & Save Markdown": {
+      "main": [
+        [
+          {
+            "node": "Send Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Confirmation": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Audio from Form": {
+      "main": [
+        [
+          {
+            "node": "Transcribe — Whisper",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe — Whisper": {
+      "main": [
+        [
+          {
+            "node": "Structure Idea — GPT-4o",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": ""
+  },
+  "staticData": null,
+  "tags": [
+    "ideas",
+    "voice",
+    "whisper",
+    "automation"
+  ]
+}
